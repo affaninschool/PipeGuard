@@ -51,9 +51,20 @@ export const TeamView: React.FC<TeamViewProps> = ({ onSelectTab }) => {
               <p className="text-xs font-mono text-cyan-400 font-semibold tracking-wide mt-0.5">
                 STUDENT RESEARCHER / INNOVATOR
               </p>
-              <div className="inline-flex items-center gap-1.5 mt-2 px-2.5 py-1 rounded-md bg-slate-800 text-slate-300 text-xs font-mono border border-slate-700">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                INSPIRE-MANAK Project Lead
+              <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 text-slate-300 text-xs font-mono border border-slate-700">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  INSPIRE-MANAK Project Lead
+                </div>
+                <a
+                  href="https://affanadil.lovable.app/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-gradient-to-r from-cyan-500/20 to-blue-500/20 hover:from-cyan-500/30 hover:to-blue-500/30 text-cyan-300 hover:text-white border border-cyan-400/40 text-xs font-mono font-semibold transition-all group/link shadow-xs hover:shadow-cyan-500/20"
+                >
+                  <span>Innovator Portfolio</span>
+                  <ExternalLink className="w-3 h-3 group-hover/link:translate-x-0.5 group-hover/link:-translate-y-0.5 transition-transform text-cyan-400" />
+                </a>
               </div>
             </div>
           </div>

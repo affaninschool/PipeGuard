@@ -1,5 +1,22 @@
-import React, { useState } from 'react';
-import { Activity, Droplets, Zap, ShieldCheck, AlertTriangle } from 'lucide-react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  Droplets,
+  AlertTriangle,
+  Layers,
+  ScanEye,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  Move3d,
+} from 'lucide-react';
+import { createPipeSimTextures } from './three/pipeSimTextures';
+import {
+  buildUndergroundPipeScene,
+  SimViewMode,
+} from './three/buildUndergroundPipeScene';
 
 interface PipeDiagram3DProps {
   isLeaking?: boolean;
@@ -13,288 +30,474 @@ export const PipeDiagram3D: React.FC<PipeDiagram3DProps> = ({
   onToggleLeak,
 }) => {
   const [internalLeak, setInternalLeak] = useState(false);
+  const [viewMode, setViewMode] = useState<SimViewMode>('simulation');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
+  const [webglError, setWebglError] = useState(false);
+
   const isLeaking = onToggleLeak ? controlledLeak : internalLeak;
 
-  const handleToggle = () => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mountRef = useRef<HTMLDivElement>(null);
+
+  // Mutable refs for live state inside Three.js animation loop without remounting
+  const isLeakingRef = useRef(isLeaking);
+  const viewModeRef = useRef<SimViewMode>(viewMode);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const defaultCameraPosRef = useRef<THREE.Vector3>(new THREE.Vector3(3.15, 2.35, 6.25));
+  const defaultTargetRef = useRef<THREE.Vector3>(new THREE.Vector3(0.15, 0.05, 0.0));
+  const isSoftwareGlRef = useRef(false);
+
+  useEffect(() => {
+    isLeakingRef.current = isLeaking;
+  }, [isLeaking]);
+
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+  }, [viewMode]);
+
+  const handleToggleLeak = useCallback(() => {
     if (onToggleLeak) {
       onToggleLeak();
     } else {
-      setInternalLeak(!internalLeak);
+      setInternalLeak((prev) => !prev);
     }
-  };
+  }, [onToggleLeak]);
+
+  const handleResetView = useCallback(() => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+    camera.position.copy(defaultCameraPosRef.current);
+    controls.target.copy(defaultTargetRef.current);
+    if (!isSoftwareGlRef.current) {
+      controls.autoRotate = true;
+    }
+    controls.update();
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        setIsFullscreen(false);
+        setIsPseudoFullscreen(false);
+      }
+      return;
+    }
+
+    if (isPseudoFullscreen) {
+      setIsPseudoFullscreen(false);
+      setIsFullscreen(false);
+      return;
+    }
+
+    if (el.requestFullscreen) {
+      try {
+        await el.requestFullscreen();
+        return;
+      } catch {
+        // Fallback when iframe sandbox disallows native Fullscreen API
+      }
+    }
+    setIsPseudoFullscreen(true);
+    setIsFullscreen(true);
+  }, [isPseudoFullscreen]);
+
+  // Sync native fullscreen changes and Escape key for pseudo-fullscreen
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const active = document.fullscreenElement === containerRef.current;
+      setIsFullscreen(active || isPseudoFullscreen);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isPseudoFullscreen) {
+        setIsPseudoFullscreen(false);
+        setIsFullscreen(false);
+      }
+    };
+
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isPseudoFullscreen]);
+
+  // Lock body scroll when pseudo-fullscreen is active
+  useEffect(() => {
+    if (isPseudoFullscreen) {
+      const prev = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      return () => {
+        document.body.style.overflow = prev;
+      };
+    }
+  }, [isPseudoFullscreen]);
+
+  // Mount Three.js scene once
+  useEffect(() => {
+    const mountEl = mountRef.current;
+    if (!mountEl) return;
+
+    // Software WebGL probe (SwiftShader / llvmpipe / WARP)
+    const isSoftwareGl = (() => {
+      try {
+        const probeCanvas = document.createElement('canvas');
+        const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+        if (!gl) return true;
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param));
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return true;
+      }
+    })();
+    isSoftwareGlRef.current = isSoftwareGl;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      setWebglError(true);
+      return;
+    }
+
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const initialWidth = mountEl.clientWidth || 640;
+    const initialHeight = mountEl.clientHeight || 420;
+    renderer.setSize(initialWidth, initialHeight);
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    mountEl.appendChild(renderer.domElement);
+
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    const handleContextRestored = () => {
+      setWebglError(false);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
+
+    // Procedural Studio Environment Map
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    pmremGenerator.dispose();
+
+    const textures = createPipeSimTextures(renderer.capabilities.getMaxAnisotropy());
+    const rig = buildUndergroundPipeScene(textures, isSoftwareGl);
+    rig.scene.environment = envTarget.texture;
+    rig.camera.aspect = initialWidth / initialHeight;
+    rig.camera.updateProjectionMatrix();
+
+    cameraRef.current = rig.camera;
+    defaultCameraPosRef.current.copy(rig.defaultCameraPos);
+    defaultTargetRef.current.copy(rig.defaultTarget);
+
+    // OrbitControls
+    const controls = new OrbitControls(rig.camera, renderer.domElement);
+    controls.target.copy(rig.defaultTarget);
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.06;
+    controls.enablePan = false;
+    controls.minDistance = 3.2;
+    controls.maxDistance = 11.0;
+    controls.minPolarAngle = 0.25;
+    controls.maxPolarAngle = Math.PI * 0.56;
+    controls.autoRotate = !isSoftwareGl;
+    controls.autoRotateSpeed = 0.48;
+    controls.update();
+    controlsRef.current = controls;
+
+    // Stop auto-rotation when user manually drags/zooms
+    const stopAutoRotate = () => {
+      controls.autoRotate = false;
+    };
+    controls.addEventListener('start', stopAutoRotate);
+
+    if (!isSoftwareGl) {
+      renderer.compile(rig.scene, rig.camera);
+    }
+
+    // ResizeObserver handles both hero column resizing and fullscreen transitions
+    const resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.max(1, Math.floor(entry.contentRect.width));
+        const h = Math.max(1, Math.floor(entry.contentRect.height));
+        rig.camera.aspect = w / h;
+        rig.camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    });
+    resizeObserver.observe(mountEl);
+
+    // Animation loop with Software-WebGL fenceSync pacing
+    const clock = new THREE.Clock();
+    let frameId = 0;
+    let disposed = false;
+
+    function afterDraw(cb: () => void) {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      if (typeof gl.fenceSync === 'function') {
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const poll = () => {
+          if (disposed) {
+            if (sync) gl.deleteSync(sync);
+            return;
+          }
+          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+          if (state === gl.UNSIGNALED) {
+            frameId = window.setTimeout(poll, 5);
+          } else {
+            if (sync) gl.deleteSync(sync);
+            frameId = window.setTimeout(cb, 80);
+          }
+        };
+        frameId = window.setTimeout(poll, 5);
+      } else {
+        frameId = window.setTimeout(cb, 80);
+      }
+    }
+
+    function tick() {
+      if (disposed) return;
+      const delta = clock.getDelta();
+      const elapsed = clock.getElapsedTime();
+
+      controls.update();
+      rig.update(elapsed, delta, isLeakingRef.current, viewModeRef.current);
+      renderer.render(rig.scene, rig.camera);
+
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
+    }
+
+    if (isSoftwareGl) {
+      tick();
+    } else {
+      frameId = requestAnimationFrame(tick);
+    }
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      resizeObserver.disconnect();
+      controls.removeEventListener('start', stopAutoRotate);
+      controls.dispose();
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
+      rig.dispose();
+      textures.dispose();
+      envTarget.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === mountEl) {
+        mountEl.removeChild(renderer.domElement);
+      }
+    };
+  }, []);
+
+  const isXray = viewMode === 'xray';
 
   return (
-    <div className="relative w-full rounded-2xl bg-slate-900 border border-slate-800 p-4 sm:p-6 overflow-hidden shadow-xl text-slate-100">
-      {/* Blueprint Grid Overlay */}
-      <div className="absolute inset-0 bg-tech-grid-dense opacity-20 pointer-events-none" />
-      
-      {/* Top Header info */}
-      <div className="relative z-10 flex items-center justify-between pb-3 border-b border-slate-800/80 mb-4">
-        <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
-          <span className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-300">
-            TECHNICAL SCHEMATIC // EXTERNAL MOUNT
-          </span>
+    <div
+      ref={containerRef}
+      className={
+        isPseudoFullscreen
+          ? 'fixed inset-0 z-50 w-screen h-screen bg-slate-950 flex flex-col overflow-hidden select-none'
+          : `relative w-full overflow-hidden shadow-xl text-slate-100 border border-slate-800 bg-slate-950 ${
+              isFullscreen
+                ? 'h-screen w-screen rounded-none'
+                : 'h-[400px] sm:h-[450px] lg:h-[490px] rounded-2xl'
+            }`
+      }
+    >
+      {/* Isolated WebGL Canvas Mount */}
+      <div
+        ref={mountRef}
+        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
+        aria-label="Interactive 3D Underground Pipe Leak Simulation"
+      />
+
+      {/* Fallback UI if WebGL unavailable */}
+      {webglError && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-900 p-6 text-center space-y-3">
+          <Move3d className="w-10 h-10 text-cyan-400" />
+          <div className="font-display font-bold text-lg text-white">
+            3D WebGL Viewport Unavailable
+          </div>
+          <p className="text-xs text-slate-400 max-w-sm">
+            Hardware-accelerated 3D graphics could not be initialized in this browser session.
+          </p>
         </div>
-        
-        {interactive && (
-          <button
-            onClick={handleToggle}
-            className={`px-3 py-1 rounded-lg text-xs font-mono font-medium transition-all flex items-center gap-1.5 border ${
-              isLeaking
-                ? 'bg-red-500/20 text-red-300 border-red-500/40 hover:bg-red-500/30'
-                : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
+      )}
+
+      {/* Minimal Top HUD Strip (Solid dark surface — no backdrop-blur over WebGL) */}
+      <div className="relative z-10 pointer-events-none flex items-center justify-between gap-3 px-4 pt-3.5 sm:px-5 sm:pt-4">
+        <div className="pointer-events-auto inline-flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-slate-950/90 border border-slate-800 text-xs">
+          <span className="font-display font-bold text-white tracking-tight">
+            Underground Pipe Twin
+          </span>
+          <span className="text-slate-600" aria-hidden="true">
+            ·
+          </span>
+          <span className={isXray ? 'text-cyan-300 font-mono font-medium' : 'text-emerald-300 font-mono font-medium'}>
+            {isXray ? 'X-Ray Cutaway' : 'Soil Simulation'}
+          </span>
+          <span className="hidden sm:inline text-slate-600" aria-hidden="true">
+            ·
+          </span>
+          <span
+            className={`hidden sm:inline font-mono font-semibold ${
+              isLeaking ? 'text-red-400' : 'text-slate-300'
             }`}
           >
-            {isLeaking ? (
-              <>
-                <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
-                <span>Simulate Normal</span>
-              </>
+            {isLeaking ? 'Leak Active' : 'Laminar Flow'}
+          </span>
+        </div>
+
+        {/* Top-right compact drag hint + Fullscreen shortcut */}
+        <div className="pointer-events-auto flex items-center gap-2">
+          <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950/85 border border-slate-800 text-[11px] font-mono text-slate-400">
+            <Move3d className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Drag to orbit · Scroll to zoom</span>
+          </span>
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+            className="p-2 rounded-lg bg-slate-950/90 hover:bg-slate-900 border border-slate-800 hover:border-cyan-500/50 text-slate-200 hover:text-cyan-300 transition-colors cursor-pointer"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="w-4 h-4" />
             ) : (
-              <>
-                <Droplets className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Simulate Hidden Leak</span>
-              </>
+              <Maximize2 className="w-4 h-4" />
             )}
           </button>
-        )}
-      </div>
-
-      {/* SVG Diagram Canvas */}
-      <div className="relative w-full aspect-[16/9] max-h-[360px] flex items-center justify-center">
-        <svg
-          viewBox="0 0 800 450"
-          className="w-full h-full select-none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <defs>
-            {/* Pipe Metallic Gradient */}
-            <linearGradient id="pipeGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#334155" />
-              <stop offset="30%" stopColor="#475569" />
-              <stop offset="50%" stopColor="#64748b" />
-              <stop offset="70%" stopColor="#334155" />
-              <stop offset="100%" stopColor="#1e293b" />
-            </linearGradient>
-
-            {/* Water Core Gradient */}
-            <linearGradient id="waterFlowGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#0284c7" stopOpacity="0.8" />
-              <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.9" />
-              <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0.8" />
-            </linearGradient>
-
-            {/* Sensor Housing Gradient */}
-            <linearGradient id="sensorHousingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#1e293b" />
-              <stop offset="50%" stopColor="#0f172a" />
-              <stop offset="100%" stopColor="#020617" />
-            </linearGradient>
-
-            {/* Acoustic Wave Radial */}
-            <radialGradient id="acousticWaveGrad" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor={isLeaking ? '#ef4444' : '#06b6d4'} stopOpacity="0.6" />
-              <stop offset="70%" stopColor={isLeaking ? '#f97316' : '#0ea5e9'} stopOpacity="0.2" />
-              <stop offset="100%" stopColor={isLeaking ? '#ef4444' : '#0ea5e9'} stopOpacity="0" />
-            </radialGradient>
-          </defs>
-
-          {/* Background Technical Grid lines */}
-          <g stroke="#334155" strokeWidth="0.5" strokeDasharray="4 4" opacity="0.4">
-            <line x1="50" y1="225" x2="750" y2="225" />
-            <line x1="400" y1="50" x2="400" y2="400" />
-            <line x1="600" y1="50" x2="600" y2="400" />
-          </g>
-
-          {/* MAIN PIPE CYLINDER */}
-          <g id="main-pipe">
-            {/* Outer Pipe Top Rim */}
-            <rect x="60" y="195" width="680" height="70" rx="6" fill="url(#pipeGrad)" stroke="#64748b" strokeWidth="2" />
-
-            {/* Inner Water Channel */}
-            <rect x="62" y="207" width="676" height="46" fill="#0369a1" opacity="0.65" />
-
-            {/* Water Flow Streamlines */}
-            <path
-              d="M 70 220 L 730 220"
-              stroke="url(#waterFlowGrad)"
-              strokeWidth="4"
-              className={isLeaking ? "animate-water-flow-fast" : "animate-water-flow"}
-            />
-            <path
-              d="M 70 230 L 730 230"
-              stroke="#7dd3fc"
-              strokeWidth="2.5"
-              strokeDasharray="12 6"
-              className="animate-water-flow"
-            />
-            <path
-              d="M 70 240 L 730 240"
-              stroke="url(#waterFlowGrad)"
-              strokeWidth="3.5"
-              className={isLeaking ? "animate-water-flow-fast" : "animate-water-flow"}
-            />
-
-            {/* Flow Direction Indicator */}
-            <g transform="translate(100, 222)">
-              <text x="0" y="5" fill="#e0f2fe" fontSize="11" fontFamily="JetBrains Mono" fontWeight="600">
-                WATER FLOW →→→
-              </text>
-            </g>
-          </g>
-
-          {/* ACOUSTIC VIBRATION WAVES FROM PIPE TO SENSOR */}
-          <g id="acoustic-waves" transform="translate(400, 195)">
-            {isLeaking ? (
-              // Intense turbulent vibrational rings
-              <>
-                <ellipse cx="0" cy="0" rx="35" ry="16" fill="none" stroke="#ef4444" strokeWidth="2.5" opacity="0.8" className="animate-ping" />
-                <ellipse cx="0" cy="-20" rx="50" ry="20" fill="none" stroke="#f97316" strokeWidth="2" opacity="0.7" />
-                <ellipse cx="0" cy="-45" rx="65" ry="24" fill="none" stroke="#eab308" strokeWidth="1.5" opacity="0.6" />
-              </>
-            ) : (
-              // Gentle steady laminar baseline rings
-              <>
-                <ellipse cx="0" cy="0" rx="25" ry="10" fill="none" stroke="#06b6d4" strokeWidth="1.5" opacity="0.5" />
-                <ellipse cx="0" cy="-20" rx="40" ry="14" fill="none" stroke="#0ea5e9" strokeWidth="1" opacity="0.3" />
-              </>
-            )}
-          </g>
-
-          {/* PIPEGUARD SENSOR MOUNT (CLAMPED EXTERNALLY) */}
-          <g id="pipeguard-sensor" transform="translate(340, 50)">
-            {/* Clamp Ring Around Pipe */}
-            <rect x="40" y="140" width="40" height="80" rx="4" fill="#0f172a" stroke="#06b6d4" strokeWidth="2" opacity="0.9" />
-            <circle cx="50" cy="180" r="3" fill="#cbd5e1" />
-            <circle cx="70" cy="180" r="3" fill="#cbd5e1" />
-
-            {/* Acoustic Waveguide Shank */}
-            <path d="M 54 90 L 66 90 L 63 145 L 57 145 Z" fill="#475569" stroke="#94a3b8" strokeWidth="1" />
-
-            {/* Sensor Main Enclosure Box */}
-            <rect x="10" y="15" width="100" height="78" rx="8" fill="url(#sensorHousingGrad)" stroke="#38bdf8" strokeWidth="2" className="shadow-lg" />
-
-            {/* Sensor Top Cap / Status Glow */}
-            <rect x="25" y="6" width="70" height="9" rx="3" fill="#334155" stroke="#64748b" strokeWidth="1" />
-            <circle cx="60" cy="10" r="3" fill={isLeaking ? "#ef4444" : "#10b981"} className="animate-pulse" />
-
-            {/* Label inside Sensor */}
-            <text x="60" y="38" textAnchor="middle" fill="#38bdf8" fontSize="11" fontFamily="Space Grotesk" fontWeight="bold" letterSpacing="1">
-              PIPEGUARD
-            </text>
-            <text x="60" y="52" textAnchor="middle" fill="#94a3b8" fontSize="9" fontFamily="JetBrains Mono">
-              PIEZO SENSOR
-            </text>
-            
-            {/* Internal Microcontroller / Transducer graphic */}
-            <rect x="25" y="60" width="70" height="22" rx="4" fill="#020617" stroke="#334155" strokeWidth="1" />
-            <text x="60" y="74" textAnchor="middle" fill={isLeaking ? "#f87171" : "#34d399"} fontSize="9" fontFamily="JetBrains Mono" fontWeight="600">
-              {isLeaking ? "DIFF: +28 (ALERT)" : "DIFF: +3 (NORMAL)"}
-            </text>
-          </g>
-
-          {/* CALLOUT LABEL: CLAMP ON PIPE */}
-          <g transform="translate(400, 20)">
-            <line x1="0" y1="0" x2="0" y2="25" stroke="#38bdf8" strokeWidth="1.5" strokeDasharray="3 3" />
-            <circle cx="0" cy="0" r="3" fill="#38bdf8" />
-          </g>
-
-          {/* HIDDEN LEAK AT ORIFICE (DOWNSTREAM TO THE RIGHT) */}
-          <g id="leak-point" transform="translate(580, 260)">
-            {isLeaking ? (
-              <>
-                {/* Crack fissure on bottom wall */}
-                <path d="M -8 5 L 0 10 L 8 5" stroke="#ef4444" strokeWidth="3" fill="none" />
-                
-                {/* Turbulence Jet Spray */}
-                <path
-                  d="M 0 10 Q 20 40 40 70"
-                  stroke="#38bdf8"
-                  strokeWidth="3"
-                  strokeDasharray="6 3"
-                  fill="none"
-                  className="animate-water-flow-fast"
-                />
-                
-                {/* Water Droplets escaping */}
-                <g transform="translate(35, 60)">
-                  <circle cx="0" cy="0" r="4" fill="#38bdf8" className="animate-bounce" />
-                  <circle cx="10" cy="15" r="5" fill="#0284c7" />
-                  <circle cx="-5" cy="20" r="3.5" fill="#7dd3fc" />
-                </g>
-
-                {/* Acoustic Emission radiating from leak */}
-                <circle cx="0" cy="8" r="15" fill="none" stroke="#ef4444" strokeWidth="1.5" strokeDasharray="3 2" className="animate-ping" />
-                <circle cx="0" cy="8" r="28" fill="none" stroke="#f97316" strokeWidth="1" strokeDasharray="4 2" />
-
-                {/* Annotation Box */}
-                <g transform="translate(60, 40)">
-                  <rect x="0" y="0" width="130" height="42" rx="6" fill="#1e293b" stroke="#ef4444" strokeWidth="1.5" />
-                  <text x="10" y="18" fill="#ef4444" fontSize="10" fontFamily="JetBrains Mono" fontWeight="bold">
-                    💧 HIDDEN LEAK
-                  </text>
-                  <text x="10" y="32" fill="#cbd5e1" fontSize="9" fontFamily="JetBrains Mono">
-                    Turbulence Origin
-                  </text>
-                  <line x1="0" y1="21" x2="-20" y2="10" stroke="#ef4444" strokeWidth="1.5" />
-                </g>
-              </>
-            ) : (
-              // Normal intact pipe section
-              <g transform="translate(40, 20)">
-                <text x="0" y="0" fill="#64748b" fontSize="10" fontFamily="JetBrains Mono">
-                  [Intact Pipe Wall]
-                </text>
-              </g>
-            )}
-          </g>
-
-          {/* NON-INVASIVE CALLOUT ANNOTATION */}
-          <g transform="translate(180, 80)">
-            <rect x="0" y="0" width="140" height="48" rx="6" fill="#0f172a" stroke="#334155" strokeWidth="1" />
-            <text x="10" y="18" fill="#38bdf8" fontSize="10" fontFamily="JetBrains Mono" fontWeight="bold">
-              NON-INVASIVE CLAMP
-            </text>
-            <text x="10" y="32" fill="#94a3b8" fontSize="9" fontFamily="JetBrains Mono">
-              Zero water contact
-            </text>
-            <text x="10" y="42" fill="#64748b" fontSize="8" fontFamily="JetBrains Mono">
-              External acoustic capture
-            </text>
-            <line x1="140" y1="24" x2="170" y2="40" stroke="#38bdf8" strokeWidth="1" strokeDasharray="2 2" />
-          </g>
-        </svg>
-      </div>
-
-      {/* Diagram Footer Specs */}
-      <div className="relative z-10 grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-800 text-xs font-mono">
-        <div className="flex items-center gap-2">
-          <Zap className="w-4 h-4 text-cyan-400" />
-          <div>
-            <div className="text-slate-400 text-[10px]">TRANSDUCTION</div>
-            <div className="text-slate-200">Piezoelectric PZT</div>
-          </div>
         </div>
+      </div>
 
-        <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-emerald-400" />
-          <div>
-            <div className="text-slate-400 text-[10px]">CURRENT STATE</div>
-            <div className={isLeaking ? "text-red-400 font-bold" : "text-emerald-400 font-bold"}>
-              {isLeaking ? "Abnormal Turbulence" : "Laminar Baseline"}
+      {/* Unified Bottom Control Dock (Zero Center Occlusion) */}
+      {interactive && (
+        <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-10 w-max max-w-[94%]">
+          <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 px-2.5 py-2 rounded-xl bg-slate-950/92 border border-slate-800 shadow-2xl">
+            {/* Mode Switcher: Simulation vs X-Ray */}
+            <div
+              className="flex items-center p-0.5 rounded-lg bg-slate-900 border border-slate-800"
+              role="group"
+              aria-label="Visualization Mode"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('simulation')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  viewMode === 'simulation'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Simulation</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('xray')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  viewMode === 'xray'
+                    ? 'bg-cyan-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <ScanEye className="w-3.5 h-3.5" />
+                <span>X-Ray</span>
+              </button>
             </div>
-          </div>
-        </div>
 
-        <div className="col-span-2 sm:col-span-1 flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-cyan-400" />
-          <div>
-            <div className="text-slate-400 text-[10px]">COUPLING METHOD</div>
-            <div className="text-slate-200">Silicone Waveguide</div>
+            <div className="h-5 w-px bg-slate-800 hidden sm:block" aria-hidden="true" />
+
+            {/* Leak Toggle */}
+            <button
+              type="button"
+              onClick={handleToggleLeak}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 border whitespace-nowrap shrink-0 cursor-pointer ${
+                isLeaking
+                  ? 'bg-red-600/25 text-red-200 border-red-500/50 hover:bg-red-600/35'
+                  : 'bg-slate-900 text-slate-200 border-slate-700 hover:border-cyan-500/50 hover:text-cyan-200'
+              }`}
+            >
+              {isLeaking ? (
+                <>
+                  <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
+                  <span>Restore Normal</span>
+                </>
+              ) : (
+                <>
+                  <Droplets className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Simulate Leak</span>
+                </>
+              )}
+            </button>
+
+            {/* Camera Reset */}
+            <button
+              type="button"
+              onClick={handleResetView}
+              title="Reset 3D Camera"
+              aria-label="Reset 3D Camera"
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Reset</span>
+            </button>
+
+            {/* Fullscreen Button inside Dock for easy mobile/desktop access */}
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-cyan-300 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isFullscreen ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Exit</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Fullscreen</span>
+                </>
+              )}
+            </button>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

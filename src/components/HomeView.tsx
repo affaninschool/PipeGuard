@@ -74,9 +74,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
     <div className="space-y-16 sm:space-y-24 py-6 sm:py-10">
       {/* 1. 🏠 HERO SECTION */}
       <section className="relative">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
           {/* Hero Text & Actions */}
-          <div className="lg:col-span-7 space-y-6">
+          <div className="lg:col-span-6 space-y-6">
             {/* Top Project Label Pill */}
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 text-xs font-mono">
               <span className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse"></span>
@@ -138,24 +138,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     PIPE STATUS
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span className="font-mono font-bold text-sm text-emerald-800">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full animate-pulse ${
+                        isLeaking ? 'bg-red-500' : 'bg-emerald-500'
+                      }`}
+                    />
+                    <span
+                      className={`font-mono font-bold text-sm ${
+                        isLeaking ? 'text-red-700' : 'text-emerald-800'
+                      }`}
+                    >
                       {isLeaking ? 'WARNING / LEAK DETECTED' : 'NORMAL'}
                     </span>
                   </div>
                 </div>
 
                 <div className="text-right">
-                  <span className="inline-flex items-center px-2.5 py-1 rounded text-xs font-mono bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
-                    Monitoring active
+                  <span
+                    className={`inline-flex items-center px-2.5 py-1 rounded text-xs font-mono font-medium border ${
+                      isLeaking
+                        ? 'bg-red-50 text-red-700 border-red-200'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    }`}
+                  >
+                    {isLeaking ? 'Alert active' : 'Monitoring active'}
                   </span>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Hero Visual: Technical 3D Pipe Illustration */}
-          <div className="lg:col-span-5">
+          {/* Hero Visual: Interactive 3D Underground Pipe Simulation */}
+          <div className="lg:col-span-6">
             <PipeDiagram3D
               isLeaking={isLeaking}
               onToggleLeak={() => onTriggerScenario(isLeaking ? 'normal' : 'small-leak')}

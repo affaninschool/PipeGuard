@@ -97,9 +97,20 @@ export const Footer: React.FC<FooterProps> = ({
               Research Details
             </h4>
             <div className="space-y-2.5 text-xs font-mono text-slate-400">
-              <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-800">
-                <div className="text-slate-200 font-medium">Affan Adil</div>
-                <div className="text-[11px] text-slate-400">Student Researcher / Innovator</div>
+              <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-800 flex items-center justify-between">
+                <div>
+                  <div className="text-slate-200 font-medium">Affan Adil</div>
+                  <div className="text-[11px] text-slate-400">Student Researcher / Innovator</div>
+                </div>
+                <a
+                  href="https://affanadil.lovable.app/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 font-sans font-medium px-2 py-1 rounded bg-slate-900 border border-slate-700/80 hover:border-cyan-400/50 transition-colors"
+                >
+                  <span>Portfolio</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </a>
               </div>
               <button
                 type="button"
